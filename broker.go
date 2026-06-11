@@ -1,7 +1,6 @@
 package sse
 
 import (
-	"net/http"
 	"sync"
 )
 
@@ -99,65 +98,5 @@ func (b *Broker) Subscribers() int {
 	return len(b.subs)
 }
 
-// Handler returns an http.HandlerFunc that subscribes the client and streams
-// every published event until the client disconnects. Drop it straight onto a
-// route:
-//
-//	mux.Handle("/events", broker.Handler())
-func (b *Broker) Handler() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		sw, err := NewWriter(w)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		// Subscribe to the live stream BEFORE reading the replay buffer so no
-		// event published in between is lost. Events that the live channel
-		// duplicates with the replay are filtered out by sequence below.
-		events, cancel := b.Subscribe()
-		defer cancel()
-
-		// Determine the resume point. Prefer the Last-Event-ID HTTP header
-		// (sent automatically by browsers on reconnect); fall back to the
-		// lastEventId query parameter for clients that can't set headers.
-		lastID := r.Header.Get("Last-Event-ID")
-		if lastID == "" {
-			lastID = r.URL.Query().Get("lastEventId")
-		}
-
-		var replayedThrough uint64
-		var haveReplayHigh bool
-		if replay, ok := b.Replay(lastID); ok {
-			for _, e := range replay {
-				if err := sw.Send(e); err != nil {
-					return
-				}
-				if seq, ok := parseLastEventID(e.ID); ok {
-					replayedThrough, haveReplayHigh = seq, true
-				}
-			}
-		}
-
-		ctx := r.Context()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case e, ok := <-events:
-				if !ok {
-					return
-				}
-				// Skip live events already delivered during replay.
-				if haveReplayHigh {
-					if seq, ok := parseLastEventID(e.ID); ok && seq <= replayedThrough {
-						continue
-					}
-				}
-				if err := sw.Send(e); err != nil {
-					return
-				}
-			}
-		}
-	}
-}
+// Handler is defined in heartbeat.go (it accepts HandlerOptions such as
+// WithHeartbeat).
