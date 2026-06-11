@@ -30,3 +30,20 @@ jobs:
         run: go vet ./...
       - name: go test -race
         run: go test -race ./...
+
+      # --- redisbroker nested module ---
+      - name: redisbroker gofmt
+        working-directory: redisbroker
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt-ed:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: redisbroker go vet
+        working-directory: redisbroker
+        run: go vet ./...
+      - name: redisbroker go test -race
+        working-directory: redisbroker
+        run: go test -race ./...
