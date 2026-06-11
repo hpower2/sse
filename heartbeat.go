@@ -44,77 +44,10 @@ func defaultTicker(d time.Duration) (<-chan time.Time, func()) {
 // WithHeartbeat customize the stream. Drop it straight onto a route:
 //
 //	mux.Handle("/events", broker.Handler(sse.WithHeartbeat(15*time.Second)))
+//
+// It is a thin wrapper over NewHandler with the broker as the Source; subscribe
+// happens before replay so no event is lost in the gap, and live events already
+// delivered during replay are de-duplicated by sequence.
 func (b *Broker) Handler(opts ...HandlerOption) http.HandlerFunc {
-	cfg := handlerConfig{heartbeatText: "ping", newTicker: defaultTicker}
-	for _, o := range opts {
-		o(&cfg)
-	}
-
-	return func(w http.ResponseWriter, r *http.Request) {
-		sw, err := NewWriter(w)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		// Subscribe to the live stream BEFORE reading the replay buffer so no
-		// event published in between is lost. Events that the live channel
-		// duplicates with the replay are filtered out by sequence below.
-		events, cancel := b.Subscribe()
-		defer cancel()
-
-		// Determine the resume point. Prefer the Last-Event-ID HTTP header
-		// (sent automatically by browsers on reconnect); fall back to the
-		// lastEventId query parameter for clients that can't set headers.
-		lastID := r.Header.Get("Last-Event-ID")
-		if lastID == "" {
-			lastID = r.URL.Query().Get("lastEventId")
-		}
-
-		var replayedThrough uint64
-		var haveReplayHigh bool
-		if replay, ok := b.Replay(lastID); ok {
-			for _, e := range replay {
-				if err := sw.Send(e); err != nil {
-					return
-				}
-				if seq, ok := parseLastEventID(e.ID); ok {
-					replayedThrough, haveReplayHigh = seq, true
-				}
-			}
-		}
-
-		// Optional heartbeat ticker.
-		var beat <-chan time.Time
-		if cfg.heartbeat > 0 {
-			var stop func()
-			beat, stop = cfg.newTicker(cfg.heartbeat)
-			defer stop()
-		}
-
-		ctx := r.Context()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-beat:
-				if err := sw.Comment(cfg.heartbeatText); err != nil {
-					return
-				}
-			case e, ok := <-events:
-				if !ok {
-					return
-				}
-				// Skip live events already delivered during replay.
-				if haveReplayHigh {
-					if seq, ok := parseLastEventID(e.ID); ok && seq <= replayedThrough {
-						continue
-					}
-				}
-				if err := sw.Send(e); err != nil {
-					return
-				}
-			}
-		}
-	}
+	return NewHandler(b, opts...)
 }
